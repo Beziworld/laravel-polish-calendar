@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Beziworld\PolishCalendar;
 
+use Beziworld\PolishCalendar\Data\TaxDeadline;
 use Beziworld\PolishCalendar\Rules\BusinessDay;
 use Carbon\Carbon;
 use Carbon\CarbonImmutable;
@@ -76,6 +77,10 @@ final class PolishCalendarServiceProvider extends ServiceProvider
                 $target = $calendar()->addBusinessDays($this, -$days);
 
                 return $this->copy()->setDate($target->year, $target->month, $target->day);
+            });
+
+            $class::macro('nextPolishTaxDeadline', function (mixed ...$options) use ($calendar): TaxDeadline {
+                return $calendar()->nextTaxDeadline($this, ...$options);
             });
         }
     }

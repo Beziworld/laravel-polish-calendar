@@ -5,18 +5,27 @@ declare(strict_types=1);
 namespace Beziworld\PolishCalendar;
 
 use Beziworld\PolishCalendar\Data\Holiday;
+use Beziworld\PolishCalendar\Data\TaxDeadline;
+use Beziworld\PolishCalendar\Enums\TaxDeadlineType;
+use Beziworld\PolishCalendar\Enums\VatPeriod;
+use Beziworld\PolishCalendar\Enums\ZusPayer;
 use Beziworld\PolishCalendar\Exceptions\PolishCalendarException;
 use Beziworld\PolishCalendar\Exceptions\UnsupportedYear;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
 
 /**
- * Polish public holidays and business day arithmetic.
+ * Polish public holidays, business day arithmetic and tax deadlines.
  *
  * Holidays follow the Act of 18 January 1951 on public holidays as amended:
  * Epiphany is a holiday since 2011 and Christmas Eve since 2025. Only the
  * calendar date of the given value is used; times and time zones are
  * ignored.
+ *
+ * Tax and social security deadlines falling on a Saturday, a Sunday or a
+ * public holiday move to the next day that is none of these (art. 12 § 5 of
+ * the Tax Ordinance). The configured additional days off and working
+ * Saturdays do not affect deadlines, because the statute does not.
  */
 class PolishCalendar
 {
@@ -157,6 +166,82 @@ class PolishCalendar
     }
 
     /**
+     * Tax and social security deadlines whose last day (after moving off days off) falls in the month.
+     *
+     * Monthly obligations concern the previous month: ZUS contributions, VAT, PIT withheld by payers and PIT and CIT
+     * advances. December advances are therefore due in January. Annual obligations concern the previous tax year.
+     *
+     * @param ZusPayer $zusPayer Kind of contribution payer, which sets the ZUS payment day.
+     * @param VatPeriod $vatPeriod Monthly (JPK_V7M) or quarterly (JPK_V7K) VAT settlement.
+     * @param int $taxYearEndMonth Last month of the CIT tax year, 12 for a calendar year.
+     * @param list<TaxDeadlineType>|null $only Types to return; null returns every type.
+     * @return list<TaxDeadline> Ordered by date.
+     *
+     * @throws PolishCalendarException When the month or the last month of the tax year is not 1-12.
+     */
+    public function taxDeadlines(
+        int $year,
+        int $month,
+        ZusPayer $zusPayer = ZusPayer::Other,
+        VatPeriod $vatPeriod = VatPeriod::Monthly,
+        int $taxYearEndMonth = 12,
+        ?array $only = null,
+    ): array {
+        if ($month < 1 || $month > 12) {
+            throw new PolishCalendarException(sprintf('The month must be between 1 and 12, %d given.', $month));
+        }
+
+        if ($taxYearEndMonth < 1 || $taxYearEndMonth > 12) {
+            throw new PolishCalendarException(sprintf('The last month of the tax year must be between 1 and 12, %d given.', $taxYearEndMonth));
+        }
+
+        $previous = CarbonImmutable::create($year, $month, 1, 0, 0, 0, 'UTC')?->subMonth() ?? throw UnsupportedYear::of($year);
+        $deadlines = [];
+
+        foreach ([[$previous->year, $previous->month], [$year, $month]] as [$statutoryYear, $statutoryMonth]) {
+            foreach ($this->statutoryDeadlines($statutoryYear, $statutoryMonth, $zusPayer, $vatPeriod, $taxYearEndMonth) as $deadline) {
+                if ($deadline->date->year === $year && $deadline->date->month === $month
+                    && ($only === null || in_array($deadline->type, $only, true))) {
+                    $deadlines[] = $deadline;
+                }
+            }
+        }
+
+        $order = array_flip(array_map(static fn(TaxDeadlineType $type): string => $type->value, TaxDeadlineType::cases()));
+        usort($deadlines, static fn(TaxDeadline $a, TaxDeadline $b): int => [$a->date->toDateString(), $order[$a->code]] <=> [$b->date->toDateString(), $order[$b->code]]);
+
+        return $deadlines;
+    }
+
+    /**
+     * First tax or social security deadline on or after the date (today in Poland by default).
+     *
+     * @param list<TaxDeadlineType>|null $only Types to consider; null considers every type.
+     *
+     * @throws PolishCalendarException When no matching deadline falls within a year from the date.
+     */
+    public function nextTaxDeadline(
+        DateTimeInterface|string|null $date = null,
+        ZusPayer $zusPayer = ZusPayer::Other,
+        VatPeriod $vatPeriod = VatPeriod::Monthly,
+        int $taxYearEndMonth = 12,
+        ?array $only = null,
+    ): TaxDeadline {
+        $from = self::day($date ?? CarbonImmutable::now('Europe/Warsaw'));
+        $month = $from->startOfMonth();
+
+        for ($i = 0; $i <= 12; $i++, $month = $month->addMonth()) {
+            foreach ($this->taxDeadlines($month->year, $month->month, $zusPayer, $vatPeriod, $taxYearEndMonth, $only) as $deadline) {
+                if ($deadline->date->greaterThanOrEqualTo($from)) {
+                    return $deadline;
+                }
+            }
+        }
+
+        throw new PolishCalendarException(sprintf('No tax deadline of the requested types falls within a year from %s.', $from->toDateString()));
+    }
+
+    /**
      * Easter Sunday computed with the anonymous Gregorian algorithm (Meeus/Jones/Butcher).
      */
     public static function easter(int $year): CarbonImmutable
@@ -228,6 +313,78 @@ class PolishCalendar
         ksort($holidays);
 
         return $holidays;
+    }
+
+    /**
+     * Deadlines whose statutory date falls in the month, before moving them off days off.
+     *
+     * @return list<TaxDeadline>
+     */
+    private function statutoryDeadlines(int $year, int $month, ZusPayer $zusPayer, VatPeriod $vatPeriod, int $taxYearEndMonth): array
+    {
+        $date = static fn(int $day): CarbonImmutable => CarbonImmutable::create($year, $month, $day, 0, 0, 0, 'UTC') ?? throw UnsupportedYear::of($year);
+        $endOfMonth = $date(1)->endOfMonth()->startOfDay();
+        $settled = $date(1)->subMonth();
+        $settledMonth = $settled->format('Y-m');
+        $previousYear = (string) ($year - 1);
+        $deadlines = [];
+        $add = function (TaxDeadlineType $type, CarbonImmutable $statutory, string $period, ?CarbonImmutable $opensOn = null) use (&$deadlines): void {
+            $deadlines[] = new TaxDeadline($type, $this->moveOffDaysOff($statutory), $statutory, $period, $opensOn);
+        };
+
+        $add(TaxDeadlineType::ZusContributions, $date($zusPayer->paymentDay()), $settledMonth);
+
+        if ($vatPeriod === VatPeriod::Monthly) {
+            $add(TaxDeadlineType::VatMonthly, $date(25), $settledMonth);
+        } elseif ($settled->month % 3 === 0) {
+            $add(TaxDeadlineType::VatQuarterly, $date(25), sprintf('%d-Q%d', $settled->year, intdiv($settled->month, 3)));
+        } else {
+            $add(TaxDeadlineType::VatQuarterlyRecords, $date(25), $settledMonth);
+        }
+
+        $add(TaxDeadlineType::PitWithheld, $date(20), $settledMonth);
+        $add(TaxDeadlineType::PitAdvance, $date(20), $settledMonth);
+        $add(TaxDeadlineType::CitAdvance, $date(20), $settledMonth);
+
+        if ($month === 1) {
+            $add(TaxDeadlineType::Pit11Office, $endOfMonth, $previousYear);
+            $add(TaxDeadlineType::Pit4r, $endOfMonth, $previousYear);
+            $add(TaxDeadlineType::Pit8ar, $endOfMonth, $previousYear);
+        }
+
+        if ($month === 2) {
+            $add(TaxDeadlineType::Pit11Taxpayer, $endOfMonth, $previousYear);
+            $add(TaxDeadlineType::Ift1r, $endOfMonth, $previousYear);
+        }
+
+        if ($month === 4) {
+            $add(TaxDeadlineType::PitAnnual, $endOfMonth, $previousYear, $date(1)->setDate($year, 2, 15));
+            $add(TaxDeadlineType::Pit28, $endOfMonth, $previousYear, $date(1)->setDate($year, 2, 15));
+        }
+
+        if ($month === ($taxYearEndMonth + 2) % 12 + 1) {
+            $endYear = $taxYearEndMonth + 3 > 12 ? $year - 1 : $year;
+            $period = $taxYearEndMonth === 12
+                ? (string) $endYear
+                : sprintf('%04d-%02d/%04d-%02d', $endYear - 1, $taxYearEndMonth + 1, $endYear, $taxYearEndMonth);
+
+            $add(TaxDeadlineType::Cit8, $endOfMonth, $period);
+            $add(TaxDeadlineType::Ift2r, $endOfMonth, $period);
+        }
+
+        return $deadlines;
+    }
+
+    /**
+     * The date itself, or the first later day that is not a Saturday, a Sunday or a public holiday.
+     */
+    private function moveOffDaysOff(CarbonImmutable $day): CarbonImmutable
+    {
+        while ($day->isWeekend() || $this->isHoliday($day)) {
+            $day = $day->addDay();
+        }
+
+        return $day;
     }
 
     private static function day(DateTimeInterface|string $date): CarbonImmutable

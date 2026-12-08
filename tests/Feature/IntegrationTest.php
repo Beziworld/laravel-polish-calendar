@@ -44,3 +44,10 @@ it('validates business days', function (): void {
     expect(Validator::make(['termin' => '2026-12-25'], ['termin' => [new BusinessDay()]])->errors()->first('termin'))
         ->toBe('Pole termin musi być dniem roboczym.');
 });
+
+it('exposes tax deadlines through the facade and a Carbon macro', function (): void {
+    expect(PolishCalendar::taxDeadlines(2026, 2)[0]->code)->toBe('pit11_office')
+        ->and(PolishCalendar::nextTaxDeadline('2026-02-03')->date->toDateString())->toBe('2026-02-20')
+        ->and(Carbon::parse('2026-01-27 10:00', 'Europe/Warsaw')->nextPolishTaxDeadline()->date->toDateString())->toBe('2026-02-02')
+        ->and(CarbonImmutable::parse('2026-12-08')->nextPolishTaxDeadline(Beziworld\PolishCalendar\Enums\ZusPayer::LegalPerson)->code)->toBe('zus_contributions');
+});

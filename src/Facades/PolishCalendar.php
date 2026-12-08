@@ -18,6 +18,8 @@ use Illuminate\Support\Facades\Facade;
  * @method static int businessDaysBetween(\DateTimeInterface|string $from, \DateTimeInterface|string $to)
  * @method static list<\Beziworld\PolishCalendar\Data\Holiday> saturdayHolidays(int $year)
  * @method static \Carbon\CarbonImmutable easter(int $year)
+ * @method static list<\Beziworld\PolishCalendar\Data\TaxDeadline> taxDeadlines(int $year, int $month, \Beziworld\PolishCalendar\Enums\ZusPayer $zusPayer = \Beziworld\PolishCalendar\Enums\ZusPayer::Other, \Beziworld\PolishCalendar\Enums\VatPeriod $vatPeriod = \Beziworld\PolishCalendar\Enums\VatPeriod::Monthly, int $taxYearEndMonth = 12, list<\Beziworld\PolishCalendar\Enums\TaxDeadlineType>|null $only = null)
+ * @method static \Beziworld\PolishCalendar\Data\TaxDeadline nextTaxDeadline(\DateTimeInterface|string|null $date = null, \Beziworld\PolishCalendar\Enums\ZusPayer $zusPayer = \Beziworld\PolishCalendar\Enums\ZusPayer::Other, \Beziworld\PolishCalendar\Enums\VatPeriod $vatPeriod = \Beziworld\PolishCalendar\Enums\VatPeriod::Monthly, int $taxYearEndMonth = 12, list<\Beziworld\PolishCalendar\Enums\TaxDeadlineType>|null $only = null)
  *
  * @see \Beziworld\PolishCalendar\PolishCalendar
  */
